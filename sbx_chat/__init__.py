@@ -54,7 +54,7 @@ def _cached_membership(evt) -> Membership | None:
 class Config(BaseProxyConfig):
     def do_update(self, helper: ConfigUpdateHelper) -> None:
         for key in ("owner", "room_id", "secret", "approval_room", "spaces.parent", "spaces.dev", "spaces.orchestrator",
-                    "spaces.rp", "spaces.admin"):
+                    "spaces.rp", "spaces.scratch", "spaces.admin"):
             helper.copy(key)
 
 
@@ -565,7 +565,7 @@ class SbxChat(Plugin):
     async def _ensure_spaces(self) -> None:
         """Make the spaces that do not exist yet, and link the fixed rooms into the sub-space Admin.
 
-        Layout: the parent space "Agent sandbox" holds three sub-spaces for the session rooms (core.SUBSPACES) and the
+        Layout: the parent space "Agent sandbox" holds four sub-spaces for the session rooms (core.SUBSPACES) and the
         sub-space "Admin" (core.ADMIN_SPACE), which holds the control room and the approval room of sbx-approval (config
         `approval_room`). Until 0.9.0 those two were children of the parent; a live link there is removed, so an existing
         layout moves by itself at the next start. All spaces are private (invite only), not in the room directory,

@@ -673,11 +673,11 @@ async def test_the_spaces_are_made_once_and_saved(setup):
     plugin, client = setup
     assert (await call(client, "/place", {"room": SESSION, "space": "dev"}))[:2] == (200, {"space": "dev"})
     made = plugin.client.created
-    assert [m["name"] for m in made] == ["Agent sandbox", "Dev", "Orchestrator", "RP", "Admin"]
+    assert [m["name"] for m in made] == ["Agent sandbox", "Dev", "Orchestrator", "RP", "Scratch", "Admin"]
     parent = plugin.config["spaces.parent"]
     assert parent == "!space1:example.org" and plugin.config["spaces.rp"] == "!space4:example.org"
-    assert plugin.config["spaces.admin"] == "!space5:example.org"
-    assert plugin.config.saves == 5                       # saved after every space, not once at the end
+    assert plugin.config["spaces.scratch"] == "!space5:example.org" and plugin.config["spaces.admin"] == "!space6:example.org"
+    assert plugin.config.saves == 6                       # saved after every space, not once at the end
     for m in made:
         assert m["creation_content"] == {"type": "m.space"} and m["invitees"] == [OWNER] and m["is_direct"] is False
         assert "preset" not in m                          # create_room's default: private, invite only
@@ -686,19 +686,19 @@ async def test_the_spaces_are_made_once_and_saved(setup):
     assert made[0]["initial_state"] == []                 # the parent has no parent
     assert made[1]["initial_state"] == [{"type": "m.space.parent", "state_key": parent,
                                          "content": {"via": ["example.org"], "canonical": True}}]
-    # the parent holds the four sub-spaces; Admin the control room and the approval room; Dev the placed session
+    # the parent holds the five sub-spaces; Admin the control room and the approval room; Dev the placed session
     assert children(plugin, parent) == sorted(["!space2:example.org", "!space3:example.org", "!space4:example.org",
-                                               "!space5:example.org"])
-    assert children(plugin, "!space5:example.org") == sorted([CONTROL, APPROVAL])
+                                               "!space5:example.org", "!space6:example.org"])
+    assert children(plugin, "!space6:example.org") == sorted([CONTROL, APPROVAL])
     assert children(plugin, "!space2:example.org") == [SESSION]
-    assert plugin.client.api.children[("!space5:example.org", CONTROL)] == {"via": ["example.org"]}
+    assert plugin.client.api.children[("!space6:example.org", CONTROL)] == {"via": ["example.org"]}
     # a second request, and a restart (a new plugin object over the same config and server), make nothing new
     await call(client, "/place", {"room": SESSION, "space": "dev"})
-    assert plugin.client.spaces_made == 5
+    assert plugin.client.spaces_made == 6
     again = make_plugin()
     again.client, again.config = plugin.client, plugin.config
     await again._ensure_spaces()
-    assert plugin.client.spaces_made == 5 and plugin.config.saves == 5
+    assert plugin.client.spaces_made == 6 and plugin.config.saves == 6
 
 
 async def test_a_crash_between_two_spaces_does_not_make_a_second_copy(setup):
@@ -717,7 +717,7 @@ async def test_a_crash_between_two_spaces_does_not_make_a_second_copy(setup):
     assert plugin.config["spaces.parent"] and plugin.config["spaces.dev"] and not plugin.config["spaces.orchestrator"]
     plugin.client.create_room = real
     assert (await call(client, "/place", {"room": SESSION, "space": "dev"}))[0] == 200
-    assert plugin.client.spaces_made == 5                 # parent, dev, then orchestrator, rp and admin: five, none twice
+    assert plugin.client.spaces_made == 6                 # parent, dev, then orchestrator, rp, scratch and admin: six, none twice
 
 
 async def test_spaces_makes_the_layout_without_a_room(setup):
@@ -726,13 +726,14 @@ async def test_spaces_makes_the_layout_without_a_room(setup):
     assert status == 200 and signed
     assert body == {"spaces": {"parent": "!space1:example.org", "dev": "!space2:example.org",
                                "orchestrator": "!space3:example.org", "rp": "!space4:example.org",
-                               "admin": "!space5:example.org"}}
+                               "scratch": "!space5:example.org", "admin": "!space6:example.org"}}
     assert children(plugin, "!space1:example.org") == sorted(["!space2:example.org", "!space3:example.org",
-                                                              "!space4:example.org", "!space5:example.org"])
-    assert children(plugin, "!space5:example.org") == sorted([CONTROL, APPROVAL])
+                                                              "!space4:example.org", "!space5:example.org",
+                                                              "!space6:example.org"])
+    assert children(plugin, "!space6:example.org") == sorted([CONTROL, APPROVAL])
     assert children(plugin, "!space2:example.org") == []
     assert (await call(client, "/spaces", {}))[:2] == (200, body)     # a second call makes nothing new
-    assert plugin.client.spaces_made == 5
+    assert plugin.client.spaces_made == 6
 
 
 async def test_spaces_failure_is_a_signed_502(setup):
@@ -899,8 +900,8 @@ async def test_an_existing_space_with_the_old_name_is_renamed_once(setup):
 async def test_two_requests_at_once_make_the_spaces_once(setup):
     plugin, client = setup
     answers = await asyncio.gather(*[call(client, "/place", {"room": SESSION, "space": key})
-                                     for key in ("dev", "orchestrator", "rp", "dev")])
-    assert [a[0] for a in answers] == [200] * 4 and plugin.client.spaces_made == 5
+                                     for key in ("dev", "orchestrator", "rp", "scratch", "dev")])
+    assert [a[0] for a in answers] == [200] * 5 and plugin.client.spaces_made == 6
 
 
 # --- formatted messages, threads in, redaction --------------------------------------------------------------------

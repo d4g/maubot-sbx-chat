@@ -152,7 +152,7 @@ def test_inbox_item_carries_the_image():
 
 def test_parse_space_and_place():
     assert core.parse_space({}) is None and core.parse_space({"space": None}) is None
-    assert [core.parse_space({"space": k}) for k in ("dev", "orchestrator", "rp")] == ["dev", "orchestrator", "rp"]
+    assert [core.parse_space({"space": k}) for k in ("dev", "orchestrator", "rp", "scratch")] == ["dev", "orchestrator", "rp", "scratch"]
     for bad in ("parent", "", "Dev", 1, ["dev"]):
         with pytest.raises(core.Refused) as error:
             core.parse_space({"space": bad})
