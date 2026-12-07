@@ -10,7 +10,7 @@ It holds no session state and runs no model or agent. The program behind it is `
 ADR 0027 ("Matrix chat front end for the sessions of the local boxes"). It reuses the pattern of
 [maubot-sbx-approval](https://github.com/d4g/maubot-sbx-approval) (ADR 0024).
 
-**Status:** version 0.10.0 (formatted messages, threads in events, redaction, reactions, notices, typing; 0.8.1: one Megolm session per room again, see "A new key when the owner joins"; 0.9.0: the sub-space Admin; 0.10.0: `POST /image`; 0.11.0: polls, `POST /poll`, `POST /poll/end` and the owner's votes as events), tested off-line (logic, and the HTTP endpoints of the real plugin class against maubot 0.6.0 /
+**Status:** version 0.12.0 (formatted messages, threads in events, redaction, reactions, notices, typing; 0.8.1: one Megolm session per room again, see "A new key when the owner joins"; 0.9.0: the sub-space Admin; 0.10.0: `POST /image`; 0.11.0: polls, `POST /poll`, `POST /poll/end` and the owner's votes as events; 0.12.0: the sub-space Scratch), tested off-line (logic, and the HTTP endpoints of the real plugin class against maubot 0.6.0 /
 mautrix 0.21.1 with a fake Matrix client, routed as maubot routes them). Not yet run against a real homeserver.
 
 ## Design in brief
@@ -62,8 +62,8 @@ signed, stale or replayed request gets `401` without a signature, and `503` whil
 | `POST /react` | `{"room", "event", "key"}` — `event` as for `/redact`; `key` is what the reaction shows (an emoji, say `🔁`): 1 to 32 characters, none a control character (`400` otherwise) | `200 {"event"}` — an `m.reaction` of the bot with `m.relates_to` `rel_type` `m.annotation` was sent; `403` for the control room and for a room this plugin did not make; `502` when the homeserver refuses |
 | `POST /typing` | `{"room", "typing", "timeout"?}` — `typing` a JSON boolean; with `true`, `timeout` in milliseconds, 1 to 120000 (`400` otherwise) | `200 {"typing"}` — the bot shows as typing for `timeout` ms, or stops at once with `false`; `403` for a room this plugin did not make; `502` when the homeserver refuses |
 | `POST /image` | `{"room", "data", "name"?, "caption"?, "thread"?}` — `data`: a PNG, JPEG or WebP as base64, ≤ 10 MiB (the type is read from the bytes, never taken from the caller; anything else is `400`); `name`: the file name shown, 1 to 80 of `[A-Za-z0-9._-]`, default `image.<type>`; `caption`: text shown with the picture, ≤ 4 KiB; `thread` as for `/send` | `201 {"event", "mime", "width", "height", "thread"?}` — an `m.image` with an end-to-end encrypted attachment (see "Images sent into a room"); `width` and `height` are `null` if the header did not give them; `403` for the control room and for a room this plugin did not make; `409` while the owner has not joined a new room (not held, send it again); `413`; `502` |
-| `POST /room` | `{"name", "space"?}` — name ≤ 80 characters; `space`: `dev`, `orchestrator` or `rp` (else `400`) | `201 {"room", "space"?}` — private, encrypted from creation, the owner invited. With `space`, the room claims that sub-space (`m.space.parent`) and is listed in it (`m.space.child`); `space` is repeated, `null` if the listing failed (the room is made anyway), so a caller can tell that this version knew the field |
-| `POST /spaces` | `{}` | `200 {"spaces": {"parent", "dev", "orchestrator", "rp"}}` (room IDs) — missing spaces made, the control room, the `approval_room` and the sub-spaces linked into the parent; `502` |
+| `POST /room` | `{"name", "space"?}` — name ≤ 80 characters; `space`: `dev`, `orchestrator`, `rp` or `scratch` (else `400`; `scratch` since 0.12.0, an older version refuses it) | `201 {"room", "space"?}` — private, encrypted from creation, the owner invited. With `space`, the room claims that sub-space (`m.space.parent`) and is listed in it (`m.space.child`); `space` is repeated, `null` if the listing failed (the room is made anyway), so a caller can tell that this version knew the field |
+| `POST /spaces` | `{}` | `200 {"spaces": {"parent", "dev", "orchestrator", "rp", "scratch", "admin"}}` (room IDs) — missing spaces made, the control room, the `approval_room` and the sub-spaces linked into the parent; `502` |
 | `POST /place` | `{"room", "space"}` — the control room or a room this plugin made | `200 {"space"}` — listed in that sub-space unless it is already (no event is sent then); `400` bad space, `403` foreign room, `502` |
 | `POST /nick` | `{"room", "name"}` — one line, ≤ 80 characters | `200 {"nick"}` — the bot's own display name in that room (its own member event, avatar kept); `403` for the control room or a foreign room |
 | `POST /avatar` | `{"room", "data"}` — a PNG as base64 (≤ 2 MiB), or `""` to remove | `200 {"avatar"}` — uploaded to the homeserver's media repository (**not encrypted**; only the homeserver's admin can delete it) and set as the avatar of the bot's own member event; the name stays. `400` not a PNG; `403` control room or foreign room; `413` |
@@ -170,7 +170,7 @@ way; a caller must check it before it trusts the answer. `core.sign_request` and
 ## Spaces
 
 The owner's room list stays ordered by Matrix spaces, which the plugin makes itself on the first `/spaces` (the caller sends it when it
-starts), or the first time a room is placed (`/room` with `space`, or `/place`): a parent space "Agent sandbox" with the sub-spaces "Dev", "Orchestrator" and "RP" for the session rooms and "Admin" for the
+starts), or the first time a room is placed (`/room` with `space`, or `/place`): a parent space "Agent sandbox" with the sub-spaces "Dev", "Orchestrator", "RP" and "Scratch" for the session rooms and "Admin" for the
 control room and the `approval_room` (since 0.9.0; before, those two sat in the parent, and the next start moves them, and the rp
 space was called "Rollenspiel", which the next start renames: a space whose name differs from the plugin's is renamed). They are private (invite only, not in the directory), **not
 encrypted** (a space carries only names and links, which the owner's own homeserver sees anyway), and the owner is invited
@@ -182,7 +182,7 @@ deletes is not noticed; empty its key to have a new one made. Linking is best ef
 
 Per instance in the maubot UI ([`base-config.yaml`](base-config.yaml)): `owner`, `room_id` (control room), `secret` (≥ 32
 characters). `approval_room` (optional: the room of
-maubot-sbx-approval, put into the parent space). `spaces.parent`, `spaces.dev`, `spaces.orchestrator`, `spaces.rp` are filled
+maubot-sbx-approval, put into the parent space). `spaces.parent`, `spaces.dev`, `spaces.orchestrator`, `spaces.rp`, `spaces.scratch` are filled
 by the plugin itself (see below); leave them empty. The instance id is part of the URL the caller uses; the homelab uses `chat`.
 
 ## Tests

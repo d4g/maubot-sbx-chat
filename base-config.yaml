@@ -17,4 +17,5 @@ spaces:
   dev: ""
   orchestrator: ""
   rp: ""
+  scratch: ""
   admin: ""
