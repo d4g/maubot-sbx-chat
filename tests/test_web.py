@@ -914,8 +914,10 @@ THREAD = {"rel_type": "m.thread", "event_id": "$root:example.org", "is_falling_b
 
 async def test_event_in_a_thread_carries_the_root(setup):
     plugin, client = setup
+    sent_by(plugin, "$root:example.org", OWNER, room=SESSION)
     await plugin.on_message(message(plugin, "in thread", extra={"m.relates_to": THREAD}))
     await plugin.on_message(message(plugin, "plain"))
+    sent_by(plugin, "$x", OWNER, room=SESSION)
     await plugin.on_message(message(plugin, "reply", extra={"m.relates_to": {"m.in_reply_to": {"event_id": "$x"}}}))
     await plugin.on_message(image(plugin))
     first, plain, reply, picture = await events(client)
@@ -926,6 +928,7 @@ async def test_event_in_a_thread_carries_the_root(setup):
 
 async def test_image_in_a_thread_carries_the_root(setup):
     plugin, client = setup
+    sent_by(plugin, "$root:example.org", OWNER, room=SESSION)
     evt = image(plugin, caption="what?")
     plugin.client.crypto.plain[evt.event_id]["content"]["m.relates_to"] = THREAD
     await plugin.on_message(evt)
@@ -1275,6 +1278,8 @@ async def test_poll_end(setup):
 
 async def test_owner_vote_is_queued_as_a_poll_event(setup):
     plugin, client = setup
+    sent_by(plugin, "$p1", BOT)
+    sent_by(plugin, "$p2", BOT, room=SESSION)
     await plugin.on_response(poll_response(plugin, "$p1", ["2"]))
     await plugin.on_response(poll_response(plugin, "$p2", [], room=SESSION))      # a vote taken back
     status, body, signed = await call(client, "/events", {"wait": 0})
@@ -1296,8 +1301,85 @@ async def test_other_votes_are_ignored(setup):
 
 async def test_a_vote_wakes_a_waiting_events_call(setup):
     plugin, client = setup
+    sent_by(plugin, "$p", BOT)
     waiting = asyncio.ensure_future(call(client, "/events", {"wait": 10}))
     await asyncio.sleep(0.2)
     await plugin.on_response(poll_response(plugin, "$p", ["1"]))
     status, body, signed = await asyncio.wait_for(waiting, 3)
     assert body["events"][0]["poll"] == {"event": "$p", "answers": ["1"]} and signed
+
+
+# --- one room with the approval bot (agent-sandbox #613): replies and votes under another account's event stay out -----
+
+APPROVAL_BOT = "@sbx:example.org"
+
+
+def sent_by(plugin, event_id, sender, room=CONTROL):
+    """An event as the server holds it, so that the plugin can read who sent what a message answers, or a poll."""
+    plugin.client.api.stored[event_id] = {"type": "m.room.encrypted", "room_id": room, "event_id": event_id,
+                                          "sender": sender, "origin_server_ts": 1, "content": {}}
+
+
+def in_thread(root_id):
+    return {"m.relates_to": {"rel_type": "m.thread", "event_id": root_id, "is_falling_back": True,
+                             "m.in_reply_to": {"event_id": root_id}}}
+
+
+async def test_a_reply_under_the_approval_bots_question_is_not_passed_on(setup):
+    plugin, client = setup
+    sent_by(plugin, "$question:example.org", APPROVAL_BOT)
+    sent_by(plugin, "$detail:example.org", BOT)
+    await plugin.on_message(message(plugin, "482913", room=CONTROL, extra=in_thread("$question:example.org")))
+    await plugin.on_message(message(plugin, "!help", room=CONTROL, extra=in_thread("$detail:example.org")))
+    assert [(e["text"], e["thread"]) for e in await events(client)] == [("!help", "$detail:example.org")]
+    assert plugin.client.sent == []
+
+
+async def test_a_reply_whose_root_cannot_be_read_gets_a_notice(setup):
+    plugin, client = setup
+    await plugin.on_message(message(plugin, "!help", room=CONTROL, extra=in_thread("$gone:example.org")))
+    assert await events(client) == []
+    [(room, kind, content)] = plugin.client.sent
+    assert (room, kind, content["msgtype"]) == (CONTROL, "m.room.message", "m.notice")
+    assert content["body"] == "Message ignored: the message it answers could not be checked."
+
+
+async def test_a_vote_on_the_approval_bots_poll_is_not_passed_on(setup):
+    plugin, client = setup
+    sent_by(plugin, "$approval:example.org", APPROVAL_BOT)
+    sent_by(plugin, "$own:example.org", BOT)
+    await plugin.on_response(poll_response(plugin, "$approval:example.org", ["1"]))
+    await plugin.on_response(poll_response(plugin, "$own:example.org", ["2"]))
+    assert [e["poll"] for e in await events(client)] == [{"event": "$own:example.org", "answers": ["2"]}]
+    assert plugin.client.sent == []
+
+
+async def test_a_vote_whose_poll_cannot_be_read_gets_a_notice(setup):
+    plugin, client = setup
+    await plugin.on_response(poll_response(plugin, "$gone:example.org", ["1"]))
+    assert await events(client) == []
+    [(room, kind, content)] = plugin.client.sent
+    assert (room, kind, content) == (CONTROL, "m.room.message",
+                                     {"msgtype": "m.notice", "body": "Vote ignored: its poll could not be checked."})
+
+
+@pytest.mark.parametrize("approval_room", [CONTROL, ""])
+async def test_one_room_for_commands_and_approvals_is_linked_once(setup, approval_room):
+    plugin, client = setup
+    plugin.config["approval_room"] = approval_room
+    await plugin._ensure_spaces()
+    admin = plugin.config["spaces.admin"]
+    assert children(plugin, admin) == [CONTROL]
+    assert len([s for s in plugin.client.sent if s[0] == admin and s[1] == "m.space.child" and s[2]]) == 1
+
+
+async def test_a_plain_reply_to_the_approval_bots_question_is_not_passed_on(setup):
+    plugin, client = setup
+    sent_by(plugin, "$question:example.org", APPROVAL_BOT)
+    sent_by(plugin, "$line:example.org", BOT)
+    reply = {"m.relates_to": {"m.in_reply_to": {"event_id": "$question:example.org"}}}
+    own = {"m.relates_to": {"m.in_reply_to": {"event_id": "$line:example.org"}}}
+    await plugin.on_message(message(plugin, "482913", room=CONTROL, extra=reply))
+    await plugin.on_message(message(plugin, "!help", room=CONTROL, extra=own))
+    assert [e["text"] for e in await events(client)] == ["!help"]
+    assert plugin.client.sent == []

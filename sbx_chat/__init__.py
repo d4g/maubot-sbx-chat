@@ -697,7 +697,9 @@ class SbxChat(Plugin):
 
     @event.on(EventType.ROOM_MESSAGE)
     async def on_message(self, evt) -> None:
-        """A message of the owner in the control room or a session room: queued for sbx-chat to fetch."""
+        """A message of the owner in the control room or a session room: queued for sbx-chat to fetch. An answer to an
+        event of another account (a reply in its thread, or a plain reply to it: the approval bot's question in a shared
+        control room, agent-sandbox #613) is dropped without a notice: it was meant for that account, so it is no refusal."""
         if evt.sender == self.client.mxid or evt.sender != self.config["owner"]:
             return
         if not await self._is_ours(evt.room_id):
@@ -712,6 +714,15 @@ class SbxChat(Plugin):
         msgtype = content.get("msgtype")
         if msgtype == "m.notice":
             return
+        answered = core.answered_event(content)
+        if answered is not None:
+            sender = await self._event_sender(evt.room_id, answered)
+            if sender is None:
+                await self._note(evt.room_id, "Message ignored: the message it answers could not be checked.")
+                return
+            if sender not in (self.client.mxid, self.config["owner"]):
+                self.log.info("ignored %s: an answer to %s, sent by %s", evt.event_id, answered, sender)
+                return
         if msgtype == "m.image":
             await self._on_image(evt, content)
             return
@@ -731,8 +742,9 @@ class SbxChat(Plugin):
     @event.on(POLL_RESPONSE)
     async def on_response(self, evt) -> None:
         """A vote of the owner on a poll in a room of this plugin: queued as an event with `poll: {"event", "answers"}` and
-        an empty text. A changed vote is a new response and a new event; an empty `answers` is a vote taken back. Which poll
-        it belongs to, and whether that poll is still open, is the caller's to decide.
+        an empty text. A changed vote is a new response and a new event; an empty `answers` is a vote taken back. Only a
+        vote on a poll this account sent is queued (agent-sandbox #613); whether that poll is still open is the caller's
+        to decide.
 
         Encrypted only, checked as maubot-sbx-approval checks its poll responses: on the "mautrix" marker that
         decrypt_megolm sets (mautrix/crypto/decrypt_megolm.py). A poll response is not an m.room.message: mautrix
@@ -749,6 +761,13 @@ class SbxChat(Plugin):
         content = evt.content.serialize() if hasattr(evt.content, "serialize") else dict(evt.content)
         poll, answers = core.response_answers(content)
         if poll is None:
+            return
+        sender = await self._event_sender(evt.room_id, poll)
+        if sender is None:
+            await self._note(evt.room_id, "Vote ignored: its poll could not be checked.")
+            return
+        if sender != self.client.mxid:
+            self.log.info("ignored the vote %s on the poll %s, sent by %s", evt.event_id, poll, sender)
             return
         async with self.fresh:
             self.inbox.add(evt.room_id, "", evt.event_id, poll={"event": poll, "answers": answers})
@@ -845,6 +864,16 @@ class SbxChat(Plugin):
             await self.client.send_message_event(room, EventType.ROOM_MESSAGE, {"msgtype": "m.notice", "body": text})
         except Exception:
             self.log.exception("could not send a notice")
+
+    async def _event_sender(self, room_id: str, event_id: str) -> str | None:
+        """Who sent an event (the one a message answers, or a poll), as the server holds it; None if it cannot be read."""
+        try:
+            raw = await self.client.api.request(Method.GET, Path.v3.rooms[room_id].event[event_id])
+        except Exception:
+            self.log.exception("could not read who sent %s", event_id)
+            return None
+        sender = raw.get("sender") if isinstance(raw, dict) else None
+        return sender if isinstance(sender, str) else None
 
     async def _decrypted_content(self, room_id: str, event_id: str) -> dict | None:
         """The content of an event as decrypted from the server's copy, or None if it was not encrypted or fails."""

@@ -10,13 +10,14 @@ It holds no session state and runs no model or agent. The program behind it is `
 ADR 0027 ("Matrix chat front end for the sessions of the local boxes"). It reuses the pattern of
 [maubot-sbx-approval](https://github.com/d4g/maubot-sbx-approval) (ADR 0024).
 
-**Status:** version 0.12.0 (formatted messages, threads in events, redaction, reactions, notices, typing; 0.8.1: one Megolm session per room again, see "A new key when the owner joins"; 0.9.0: the sub-space Admin; 0.10.0: `POST /image`; 0.11.0: polls, `POST /poll`, `POST /poll/end` and the owner's votes as events; 0.12.0: the sub-space Scratch), tested off-line (logic, and the HTTP endpoints of the real plugin class against maubot 0.6.0 /
+**Status:** version 0.13.0 (formatted messages, threads in events, redaction, reactions, notices, typing; 0.8.1: one Megolm session per room again, see "A new key when the owner joins"; 0.9.0: the sub-space Admin; 0.10.0: `POST /image`; 0.11.0: polls, `POST /poll`, `POST /poll/end` and the owner's votes as events; 0.12.0: the sub-space Scratch; 0.13.0: replies and votes under another account's event are not passed on, see "A room shared with the approval bot"), tested off-line (logic, and the HTTP endpoints of the real plugin class against maubot 0.6.0 /
 mautrix 0.21.1 with a fake Matrix client, routed as maubot routes them). Not yet run against a real homeserver.
 
 ## Design in brief
 
 - **One owner.** The bot account runs with autojoin off. The owner's MXID and the control room's ID are instance config.
-  Messages of anyone else are ignored.
+  Messages of anyone else are ignored, and so are the owner's replies and votes under another account's event (since
+  0.13.0, "A room shared with the approval bot").
 - **Which rooms.** The control room, and rooms this account created itself (checked on the room's `m.room.create` event
   after a restart, so the plugin needs no list of rooms). A room the owner invites it to is ignored even if someone joins.
 - **Encrypted only.** As in sbx-approval, a message counts only if the server's copy of it is `m.room.encrypted`
@@ -76,6 +77,20 @@ signed, stale or replayed request gets `401` without a signature, and `503` whil
 `m.relates_to` with `rel_type` `m.thread` and a string `event_id`: that ID is the thread root. A thread reply also carries a
 fallback `m.in_reply_to` (Matrix spec, "Threading": `is_falling_back`), but only `rel_type == m.thread` counts; a plain reply
 (`m.in_reply_to` alone) is not in a thread and has no `thread` field. Edits (`m.replace`) are still dropped.
+
+**A room shared with the approval bot** (since 0.13.0, agent-sandbox #613). The control room may hold the account of
+[maubot-sbx-approval](https://github.com/d4g/maubot-sbx-approval) too, which asks its questions there and takes the
+owner's code of a strict approval as a reply in the thread of its question. Such a reply, and a vote on that bot's poll,
+concern the other bot only, so this plugin passes on:
+- a message in a thread only if the thread's root was sent by this plugin's account or by the owner (a turn's steps hang
+  under the owner's own message, the detail of a command under this account's line), and a plain reply (`m.in_reply_to`
+  alone) only if the message it answers was;
+- a vote only if its poll was sent by this plugin's account.
+
+The sender is read from the server's copy of the answered message or the poll (one request per reply or vote, so it holds across a
+restart). Another sender: dropped and logged, without a notice, because the message was meant for the other bot. A message or
+poll that cannot be read: refused with a notice ("Message ignored: the message it answers could not be checked.", "Vote
+ignored: its poll could not be checked."), never passed on unchecked. A message that answers nothing is not affected.
 
 **Formatted messages.** `/send` and `/edit` with `"markdown": true` send `body` as the raw text and add `format`
 `org.matrix.custom.html` and a `formatted_body` made by `core.markdown_html` (Matrix spec, `m.room.message` msgtypes: `body` is
@@ -140,7 +155,8 @@ plain fallback `body` with the numbered answers for clients without polls. `/pol
 `org.matrix.msc3381.poll.end` with an `m.reference` to the poll. The plugin keeps no record of its polls. A vote of the owner
 (an `org.matrix.msc3381.poll.response` in a room of this plugin) is queued like a message, as an event with `text` `""` and
 `poll: {"event": <the poll's event ID>, "answers": [<answer ids>]}`; a changed vote is a new event, and an empty `answers` is
-a vote taken back. Matching a vote to its poll, ignoring votes on polls it closed, and ending the poll are the caller's job.
+a vote taken back. Only votes on this account's own polls are passed on (see "A room shared with the approval bot");
+matching a vote to its poll, ignoring votes on polls it closed, and ending the poll are the caller's job.
 A vote counts only if it arrived encrypted, checked on the `mautrix` marker as sbx-approval checks it: unlike an
 `m.room.message`, a poll response reaches the plugin as mautrix's decrypted `GenericEvent` with that marker, because maubot
 rewraps only message events. MSC3381 caps a poll at 20 answers, so a caller with a "cancel" answer has 19 for its options.
@@ -182,7 +198,9 @@ deletes is not noticed; empty its key to have a new one made. Linking is best ef
 
 Per instance in the maubot UI ([`base-config.yaml`](base-config.yaml)): `owner`, `room_id` (control room), `secret` (≥ 32
 characters). `approval_room` (optional: the room of
-maubot-sbx-approval, put into the parent space). `spaces.parent`, `spaces.dev`, `spaces.orchestrator`, `spaces.rp`, `spaces.scratch` are filled
+maubot-sbx-approval, put into the space Admin; empty, or equal to `room_id`, when the approval bot asks in the control
+room, which is then linked once. A room that was the `approval_room` before stays linked in Admin until the owner removes
+it there by hand). `spaces.parent`, `spaces.dev`, `spaces.orchestrator`, `spaces.rp`, `spaces.scratch` are filled
 by the plugin itself (see below); leave them empty. The instance id is part of the URL the caller uses; the homelab uses `chat`.
 
 ## Tests
