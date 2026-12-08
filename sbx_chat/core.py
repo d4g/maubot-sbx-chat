@@ -698,6 +698,18 @@ def thread_of(content: dict) -> str | None:
     return None
 
 
+def answered_event(content: dict) -> str | None:
+    """The event an incoming message answers: the root of its thread (thread_of), else the event a plain reply points to
+    (m.in_reply_to), else None. agent-sandbox #613: such an answer is passed on only if this event is the bot's or the owner's."""
+    root = thread_of(content)
+    if root is not None:
+        return root
+    relates = content.get("m.relates_to")
+    reply = relates.get("m.in_reply_to") if isinstance(relates, dict) else None
+    target = reply.get("event_id") if isinstance(reply, dict) else None
+    return target if isinstance(target, str) and EVENT.fullmatch(target) else None
+
+
 def is_edit(content: dict) -> bool:
     relates = content.get("m.relates_to") or {}
     return isinstance(relates, dict) and relates.get("rel_type") == "m.replace"

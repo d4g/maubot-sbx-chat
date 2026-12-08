@@ -83,13 +83,14 @@ fallback `m.in_reply_to` (Matrix spec, "Threading": `is_falling_back`), but only
 owner's code of a strict approval as a reply in the thread of its question. Such a reply, and a vote on that bot's poll,
 concern the other bot only, so this plugin passes on:
 - a message in a thread only if the thread's root was sent by this plugin's account or by the owner (a turn's steps hang
-  under the owner's own message, the detail of a command under this account's line);
+  under the owner's own message, the detail of a command under this account's line), and a plain reply (`m.in_reply_to`
+  alone) only if the message it answers was;
 - a vote only if its poll was sent by this plugin's account.
 
-The sender is read from the server's copy of the root or the poll (one request per reply or vote, so it holds across a
-restart). Another sender: dropped and logged, without a notice, because the message was meant for the other bot. A root or
-poll that cannot be read: refused with a notice ("Message ignored: the thread it is in could not be checked.", "Vote
-ignored: its poll could not be checked."), never passed on unchecked. Messages in the main timeline are not affected.
+The sender is read from the server's copy of the answered message or the poll (one request per reply or vote, so it holds across a
+restart). Another sender: dropped and logged, without a notice, because the message was meant for the other bot. A message or
+poll that cannot be read: refused with a notice ("Message ignored: the message it answers could not be checked.", "Vote
+ignored: its poll could not be checked."), never passed on unchecked. A message that answers nothing is not affected.
 
 **Formatted messages.** `/send` and `/edit` with `"markdown": true` send `body` as the raw text and add `format`
 `org.matrix.custom.html` and a `formatted_body` made by `core.markdown_html` (Matrix spec, `m.room.message` msgtypes: `body` is

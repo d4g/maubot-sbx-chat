@@ -697,9 +697,9 @@ class SbxChat(Plugin):
 
     @event.on(EventType.ROOM_MESSAGE)
     async def on_message(self, evt) -> None:
-        """A message of the owner in the control room or a session room: queued for sbx-chat to fetch. A reply in a thread
-        whose root another account sent (the approval bot's question in a shared control room, agent-sandbox #613) is
-        not: it was meant for that account."""
+        """A message of the owner in the control room or a session room: queued for sbx-chat to fetch. An answer to an
+        event of another account (a reply in its thread, or a plain reply to it: the approval bot's question in a shared
+        control room, agent-sandbox #613) is dropped without a notice: it was meant for that account, so it is no refusal."""
         if evt.sender == self.client.mxid or evt.sender != self.config["owner"]:
             return
         if not await self._is_ours(evt.room_id):
@@ -714,14 +714,14 @@ class SbxChat(Plugin):
         msgtype = content.get("msgtype")
         if msgtype == "m.notice":
             return
-        root = core.thread_of(content)
-        if root is not None:
-            sender = await self._root_sender(evt.room_id, root)
+        answered = core.answered_event(content)
+        if answered is not None:
+            sender = await self._event_sender(evt.room_id, answered)
             if sender is None:
-                await self._note(evt.room_id, "Message ignored: the thread it is in could not be checked.")
+                await self._note(evt.room_id, "Message ignored: the message it answers could not be checked.")
                 return
             if sender not in (self.client.mxid, self.config["owner"]):
-                self.log.info("ignored %s: a reply in the thread of %s, sent by %s", evt.event_id, root, sender)
+                self.log.info("ignored %s: an answer to %s, sent by %s", evt.event_id, answered, sender)
                 return
         if msgtype == "m.image":
             await self._on_image(evt, content)
@@ -762,7 +762,7 @@ class SbxChat(Plugin):
         poll, answers = core.response_answers(content)
         if poll is None:
             return
-        sender = await self._root_sender(evt.room_id, poll)
+        sender = await self._event_sender(evt.room_id, poll)
         if sender is None:
             await self._note(evt.room_id, "Vote ignored: its poll could not be checked.")
             return
@@ -865,12 +865,12 @@ class SbxChat(Plugin):
         except Exception:
             self.log.exception("could not send a notice")
 
-    async def _root_sender(self, room_id: str, event_id: str) -> str | None:
-        """Who sent an event (the root of a thread), as the server holds it; None if it cannot be read."""
+    async def _event_sender(self, room_id: str, event_id: str) -> str | None:
+        """Who sent an event (the one a message answers, or a poll), as the server holds it; None if it cannot be read."""
         try:
             raw = await self.client.api.request(Method.GET, Path.v3.rooms[room_id].event[event_id])
         except Exception:
-            self.log.exception("could not read the root %s", event_id)
+            self.log.exception("could not read who sent %s", event_id)
             return None
         sender = raw.get("sender") if isinstance(raw, dict) else None
         return sender if isinstance(sender, str) else None
