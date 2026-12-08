@@ -6,8 +6,9 @@ room_id: ""
 # Shared secret with the caller (sbx-chat on VM 130), at least 32 characters. Never sent over the wire: requests and
 # responses are signed with HMAC-SHA256 over it. While it is empty or shorter, every request is refused.
 secret: ""
-# The approval room of maubot-sbx-approval (internal room ID, "!...:server"), optional. It is put into the parent space
-# "Agent sandbox" next to the control room; empty means it is left where it is.
+# The approval room of maubot-sbx-approval (internal room ID, "!...:server"), optional. It is put into the space Admin
+# next to the control room; empty means it is left where it is. Empty, or equal to room_id, when the approval bot asks in
+# the control room (agent-sandbox #613).
 approval_room: ""
 # Matrix spaces that order the rooms in the owner's room list. Filled by this plugin itself the first time a room is placed:
 # it creates them (private, owner invited, power level 100) and saves the IDs here. Leave them empty at first. Emptying one
