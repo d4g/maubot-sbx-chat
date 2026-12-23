@@ -562,7 +562,7 @@ async def test_image_refusals_give_notices(setup):
     assert await events(client) == [] and len(plugin.media) == 0
     texts = [c[2]["body"] for c in plugin.client.sent]
     assert len(texts) == 6 and all(c[2]["msgtype"] == "m.notice" for c in plugin.client.sent)
-    assert "Images go into a session room." in texts[-1] and "Only text and images" in texts[2]
+    assert "Images go into a session room." in texts[-1] and "Only text, images (PNG, JPEG, WebP, GIF) and files" in texts[2]
     assert "not sent as an encrypted attachment" in texts[3]
 
 
@@ -584,11 +584,127 @@ async def test_image_from_others_or_unencrypted_is_ignored(setup):
 
 async def test_unsupported_message_types_get_a_notice(setup):
     plugin, client = setup
-    for msgtype in ("m.file", "m.audio", "m.video"):
+    for msgtype in ("m.audio", "m.video"):
         await plugin.on_message(message(plugin, "x", msgtype=msgtype))
     await plugin.on_message(message(plugin, "x", msgtype="m.notice"))
     await plugin.on_message(message(plugin, "x", extra={"m.relates_to": {"rel_type": "m.replace", "event_id": "$o"}}))
-    assert len(plugin.client.sent) == 3 and "Only text and images" in plugin.client.sent[0][2]["body"]
+    assert [c[2]["body"] for c in plugin.client.sent] == [
+        "Only text, images (PNG, JPEG, WebP, GIF) and files are supported; an image or a file up to 10 MiB."] * 2
+
+
+# --- files --------------------------------------------------------------------------------------------------------
+
+PDF = b"%PDF-1.7\n" + bytes(range(256)) * 4
+
+
+def attached_file(plugin, data=PDF, name="report.pdf", mime="application/pdf", caption=None, **kwargs):
+    """An m.file as a client sends it: without a caption, `body` and `filename` are both the file name."""
+    evt = image(plugin, data=data, mime=mime, caption=name if caption is None else caption, msgtype="m.file", **kwargs)
+    plugin.client.crypto.plain[evt.event_id]["content"]["filename"] = name
+    return evt
+
+
+async def test_encrypted_file_round_trip_and_served_once(setup):
+    plugin, client = setup
+    evt = attached_file(plugin)
+    await plugin.on_message(evt)
+    [item] = await events(client)
+    key = item["file"]["id"]
+    assert item == {"seq": 1, "room": SESSION, "text": "", "event": evt.event_id,
+                    "file": {"id": key, "name": "report.pdf", "mime": "application/pdf", "size": 1033}}
+    status, body, signed = await call(client, "/media", {"id": key})
+    assert (status, signed, body["mime"]) == (200, True, "application/pdf")
+    assert base64.b64decode(body["data"]) == PDF
+    assert (await call(client, "/media", {"id": key}))[0] == 404
+
+
+async def test_a_file_name_is_never_passed_on_as_text(setup):
+    plugin, client = setup
+    await plugin.on_message(attached_file(plugin, caption="summarise this"))
+    await plugin.on_message(attached_file(plugin))
+    await plugin.on_message(attached_file(plugin, caption=" report.pdf "))
+    old = attached_file(plugin)                                            # a client that sends no `filename`
+    del plugin.client.crypto.plain[old.event_id]["content"]["filename"]
+    await plugin.on_message(old)
+    items = await events(client)
+    assert [e["text"] for e in items] == ["summarise this", "", "", ""]
+    assert [e["file"]["name"] for e in items] == ["report.pdf"] * 4
+
+
+async def test_a_caption_over_the_message_limit_is_refused_with_a_notice(setup):
+    plugin, client = setup
+    long = "x" * (core.INBOUND_MAX + 1)
+    await plugin.on_message(attached_file(plugin, caption=long))
+    await plugin.on_message(image(plugin, caption=long))
+    assert await events(client) == [] and len(plugin.media) == 0
+    texts = [c[2]["body"] for c in plugin.client.sent]
+    assert len(texts) == 2 and all("caption is longer than 16 KiB" in t for t in texts)
+
+
+async def test_a_file_of_any_claimed_type_is_passed_on(setup):
+    """The caller checks the bytes. A missing or unusable type is octet-stream; an overlong one would push the answer of
+    /media over what the caller reads (UPLOAD_MAX as base64 plus 4 KiB)."""
+    plugin, client = setup
+    for mime in ("application/zip", "image/svg+xml", "", None, "x/" + "y" * 5000):
+        await plugin.on_message(attached_file(plugin, mime=mime))
+    octets = "application/octet-stream"
+    assert [e["file"]["mime"] for e in await events(client)] == ["application/zip", "image/svg+xml", octets, octets, octets]
+    assert plugin.client.sent == []
+
+
+async def test_a_long_file_name_is_cut(setup):
+    plugin, client = setup
+    await plugin.on_message(attached_file(plugin, name="n" * 5000))
+    [item] = await events(client)
+    assert item["file"]["name"] == "n" * 255 and item["text"] == ""
+
+
+async def test_file_of_the_largest_size_is_served_whole(setup):
+    plugin, client = setup
+    data = b"x" * (10 * 1024 * 1024)
+    await plugin.on_message(attached_file(plugin, data=data))
+    [item] = await events(client)
+    status, body, signed = await call(client, "/media", {"id": item["file"]["id"]})
+    assert (status, signed) == (200, True) and base64.b64decode(body["data"]) == data
+
+
+async def test_file_refusals_give_notices(setup):
+    plugin, client = setup
+    big = 10 * 1024 * 1024 + 1
+    await plugin.on_message(attached_file(plugin, size=big))                # announced too large
+    await plugin.on_message(attached_file(plugin, data=b"x" * big, size=5))  # announced small, really large
+    await plugin.on_message(attached_file(plugin, plain_url=True))          # not an encrypted attachment
+    await plugin.on_message(attached_file(plugin, info=False))              # no size
+    await plugin.on_message(attached_file(plugin, room=CONTROL))
+    corrupt = attached_file(plugin)
+    url = list(plugin.client.files)[-1]
+    plugin.client.files[url] = plugin.client.files[url][:-1] + b"\x00"      # hash mismatch
+    await plugin.on_message(corrupt)
+    assert await events(client) == [] and len(plugin.media) == 0
+    assert [(c[2]["msgtype"], c[2]["body"]) for c in plugin.client.sent] == [("m.notice", text) for text in (
+        "File ignored: larger than 10 MiB, or no size given.",
+        "File ignored: larger than 10 MiB.",
+        "File ignored: it was not sent as an encrypted attachment.",
+        "File ignored: larger than 10 MiB, or no size given.",
+        "Files go into a session room.",
+        "File ignored: it could not be downloaded or decrypted.")]
+
+
+async def test_file_from_others_or_a_foreign_room_is_ignored(setup):
+    plugin, client = setup
+    await plugin.on_message(attached_file(plugin, sender="@other:example.org"))
+    await plugin.on_message(attached_file(plugin, room=FOREIGN))
+    assert await events(client) == [] and plugin.client.sent == []
+
+
+async def test_file_in_a_thread_carries_the_root(setup):
+    plugin, client = setup
+    sent_by(plugin, "$root:example.org", OWNER, room=SESSION)
+    evt = attached_file(plugin)
+    plugin.client.crypto.plain[evt.event_id]["content"]["m.relates_to"] = THREAD
+    await plugin.on_message(evt)
+    [item] = await events(client)
+    assert item["thread"] == "$root:example.org" and item["file"]["name"] == "report.pdf"
 
 
 async def test_media_needs_a_signature_and_a_valid_id(setup):

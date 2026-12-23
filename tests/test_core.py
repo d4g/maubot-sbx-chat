@@ -140,6 +140,12 @@ def test_caption_convention():
     assert core.caption_of({"body": "a cat", "filename": "cat.png"}) == "a cat"
     assert core.caption_of({"body": "cat.png", "filename": "cat.png"}) == ""
     assert core.caption_of({"body": "cat.png"}) == ""
+    # Space around either is no difference, for an image as for a file.
+    assert core.caption_of({"body": " cat.png ", "filename": "cat.png"}) == ""
+    assert core.caption_of({"body": " a cat ", "filename": "cat.png"}) == "a cat"
+    # A blank filename is no filename: body is then the name, never a caption.
+    assert core.caption_of({"body": "cat.png", "filename": " "}) == ""
+    assert core.caption_of({"body": "cat.png", "filename": ""}) == ""
 
 
 def test_inbox_item_carries_the_image():

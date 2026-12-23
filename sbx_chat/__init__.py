@@ -24,7 +24,7 @@ POLL_RESPONSE = EventType.find(core.POLL_RESPONSE, EventType.Class.MESSAGE)
 POLL_END = EventType.find(core.POLL_END, EventType.Class.MESSAGE)
 # The largest request: a text of core.TEXT_MAX plus the JSON around it.
 BODY_MAX = core.TEXT_MAX + 4 * 1024
-UNSUPPORTED = "Only text and images (PNG, JPEG, WebP, GIF, up to 10 MiB) are supported."
+UNSUPPORTED = "Only text, images (PNG, JPEG, WebP, GIF) and files are supported; an image or a file up to 10 MiB."
 # How long what the daemon sends into a new room is held back for the owner's join. After that the owner is assumed not
 # to come, the held messages are dropped and the room behaves like any other (a send goes out at once).
 HOLD_MAX = 24 * 3600
@@ -184,12 +184,12 @@ class SbxChat(Plugin):
 
     @web.post("/media")
     async def media_endpoint(self, request: Request) -> Response:
-        """An image queued with an event, base64 in the answer, once: it is removed when served."""
+        """An image or a file queued with an event, base64 in the answer, once: it is removed when served."""
         try:
             nonce, data = await self._read(request)
             found = self.media.take(core.parse_media(data))
             if found is None:
-                return self._reply(nonce, 404, {"error": "unknown image"})
+                return self._reply(nonce, 404, {"error": "unknown id"})
             return self._reply(nonce, 200, {"mime": found[0], "data": base64.b64encode(found[1]).decode()})
         except core.Refused as error:
             return self._refused(error)
@@ -723,8 +723,8 @@ class SbxChat(Plugin):
             if sender not in (self.client.mxid, self.config["owner"]):
                 self.log.info("ignored %s: an answer to %s, sent by %s", evt.event_id, answered, sender)
                 return
-        if msgtype == "m.image":
-            await self._on_image(evt, content)
+        if msgtype in ("m.image", "m.file"):
+            await self._on_attachment(evt, content, "image" if msgtype == "m.image" else "file")
             return
         if msgtype != "m.text":
             await self._note(evt.room_id, UNSUPPORTED)
@@ -773,40 +773,50 @@ class SbxChat(Plugin):
             self.inbox.add(evt.room_id, "", evt.event_id, poll={"event": poll, "answers": answers})
             self.fresh.notify_all()
 
-    async def _on_image(self, evt, content: dict) -> None:
-        """An image in a session room: decrypted here (the attachment is end-to-end encrypted, `content.file`), kept in
-        memory, and queued as an event the caller fetches through /media. Every refusal is a notice, never silence."""
-        room = evt.room_id
+    async def _on_attachment(self, evt, content: dict, what: str) -> None:
+        """An image or a file (`what`: "image" or "file") in a session room: decrypted here (the attachment is end-to-end
+        encrypted, `content.file`), kept in memory, and queued as an event the caller fetches through /media. An image must
+        be of core.IMAGE_MIMES; a file may be of any type, the caller decides by its bytes. Every refusal is a notice, never
+        silence."""
+        room, label = evt.room_id, what.capitalize()
         if room == self.config["room_id"]:
-            await self._note(room, "Images go into a session room.")
+            await self._note(room, f"{label}s go into a session room.")
+            return
+        # The caption becomes the event's text, so the cap of a typed message holds for it too.
+        if len(core.caption_of(content).encode()) > core.INBOUND_MAX:
+            await self._note(room, f"{label} ignored: its caption is longer than {core.INBOUND_MAX // 1024} KiB.")
             return
         file, info = content.get("file"), content.get("info")
         info = info if isinstance(info, dict) else {}
         mime, size = info.get("mimetype"), info.get("size")
         if not isinstance(file, dict) or not isinstance(file.get("url"), str):
-            # A plain `url` means the image sits unencrypted on the homeserver: not accepted.
-            await self._note(room, "Image ignored: it was not sent as an encrypted attachment.")
+            # A plain `url` means the attachment sits unencrypted on the homeserver: not accepted.
+            await self._note(room, f"{label} ignored: it was not sent as an encrypted attachment.")
             return
-        if mime not in core.IMAGE_MIMES:
+        if what == "file":
+            mime = core.file_mime_of(mime)
+        elif mime not in core.IMAGE_MIMES:
             await self._note(room, UNSUPPORTED)
             return
         if not isinstance(size, int) or isinstance(size, bool) or size > core.IMAGE_MAX:
-            await self._note(room, f"Image ignored: larger than {core.IMAGE_MAX // 1024 // 1024} MiB, or no size given.")
+            await self._note(room, f"{label} ignored: larger than {core.IMAGE_MAX // 1024 // 1024} MiB, or no size given.")
             return
         try:
             cipher = await self.client.download_media(file["url"])
             if len(cipher) > core.IMAGE_MAX:
-                await self._note(room, f"Image ignored: larger than {core.IMAGE_MAX // 1024 // 1024} MiB.")
+                await self._note(room, f"{label} ignored: larger than {core.IMAGE_MAX // 1024 // 1024} MiB.")
                 return
             data = decrypt_attachment(cipher, file["key"]["k"], file["hashes"]["sha256"], file["iv"])
         except Exception:
-            self.log.exception("could not fetch or decrypt the image of %s", evt.event_id)
-            await self._note(room, "Image ignored: it could not be downloaded or decrypted.")
+            self.log.exception("could not fetch or decrypt the %s of %s", what, evt.event_id)
+            await self._note(room, f"{label} ignored: it could not be downloaded or decrypted.")
             return
         key = self.media.put(mime, data)
+        held = {"id": key, "mime": mime, "size": len(data)}
+        if what == "file":
+            held["name"] = core.file_name_of(content)
         async with self.fresh:
-            self.inbox.add(room, core.caption_of(content), evt.event_id, {"id": key, "mime": mime, "size": len(data)},
-                           core.thread_of(content))
+            self.inbox.add(room, core.caption_of(content), evt.event_id, thread=core.thread_of(content), **{what: held})
             self.fresh.notify_all()
 
     @event.on(EventType.ROOM_MEMBER)

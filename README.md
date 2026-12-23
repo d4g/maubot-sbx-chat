@@ -10,7 +10,7 @@ It holds no session state and runs no model or agent. The program behind it is `
 ADR 0027 ("Matrix chat front end for the sessions of the local boxes"). It reuses the pattern of
 [maubot-sbx-approval](https://github.com/d4g/maubot-sbx-approval) (ADR 0024).
 
-**Status:** version 0.13.0 (formatted messages, threads in events, redaction, reactions, notices, typing; 0.8.1: one Megolm session per room again, see "A new key when the owner joins"; 0.9.0: the sub-space Admin; 0.10.0: `POST /image`; 0.11.0: polls, `POST /poll`, `POST /poll/end` and the owner's votes as events; 0.12.0: the sub-space Scratch; 0.13.0: replies and votes under another account's event are not passed on, see "A room shared with the approval bot"), tested off-line (logic, and the HTTP endpoints of the real plugin class against maubot 0.6.0 /
+**Status:** version 0.14.0 (formatted messages, threads in events, redaction, reactions, notices, typing; 0.8.1: one Megolm session per room again, see "A new key when the owner joins"; 0.9.0: the sub-space Admin; 0.10.0: `POST /image`; 0.11.0: polls, `POST /poll`, `POST /poll/end` and the owner's votes as events; 0.12.0: the sub-space Scratch; 0.13.0: replies and votes under another account's event are not passed on, see "A room shared with the approval bot"; 0.14.0: the owner's files, `m.file`, as events), tested off-line (logic, and the HTTP endpoints of the real plugin class against maubot 0.6.0 /
 mautrix 0.21.1 with a fake Matrix client, routed as maubot routes them). Not yet run against a real homeserver.
 
 ## Design in brief
@@ -40,11 +40,18 @@ mautrix 0.21.1 with a fake Matrix client, routed as maubot routes them). Not yet
   attachment (`content.file`; a plain `url` is refused, since the image would sit unencrypted on the homeserver), PNG, JPEG,
   WebP or GIF, and at most 10 MiB (checked on `info.size` before the download and on the real byte count after). The plugin
   downloads it, decrypts it itself (`mautrix.crypto.attachments.decrypt_attachment`), keeps the bytes in memory (at most 5
-  images and 50 MB, the oldest dropped) and queues an event with `image: {id, mime, size}`; the caller fetches the bytes once
+  images and files together and 50 MiB, the oldest dropped) and queues an event with `image: {id, mime, size}`; the caller fetches the bytes once
   with `POST /media`. The caption follows the Matrix convention: if `filename` is set and differs from `body`, `body` is the
-  caption. Every other message type (`m.file`, `m.audio`, `m.video`, `m.emote`) and every refused image gets a short
-  `m.notice`; edits and `m.notice` are ignored. The plugin never writes to the caller's host.
-- **No session state in the plugin.** The inbound queue and the image store are in memory (500 messages, 5 images).
+  caption (space around either makes no difference). Every other message type (`m.audio`, `m.video`, `m.emote`) and every
+  refused image or file gets a short `m.notice`; edits and `m.notice` are ignored. The plugin never writes to the caller's host.
+- **Files.** An `m.file` of the owner (since 0.14.0) is taken like an image: only in a session room, only as an encrypted
+  attachment, at most 10 MiB, in the same memory store and fetched the same way. The event carries `file: {id, name, mime,
+  size}` instead of `image`. The plugin does not judge the type: `mime` is what the sender's client claimed
+  (`application/octet-stream` if it claimed none, or something that is not 1 to 255 printable ASCII characters without
+  spaces), and the caller must check the bytes. `name` is `filename`, else `body`, cut to 255 characters. The text of the
+  event is the caption alone, by the same convention as for an image, so a file name is not passed on as a message (a `body` that spells the name another way than `filename` is taken for a caption).
+- **No session state in the plugin.** The inbound queue and the store of images and files are in memory (500 messages, 5
+  attachments).
 - **Nothing site-specific in this repository.** Secret, room and owner live in maubot's instance config.
 
 ## API
@@ -55,8 +62,8 @@ signed, stale or replayed request gets `401` without a signature, and `503` whil
 
 | Request | Body | Answer (signed) |
 |---|---|---|
-| `POST /events` | `{"epoch"?, "after"?, "wait"?}` — the epoch the caller last saw, the last sequence number it processed, seconds to wait for a message (0 to 30) | `200 {"epoch", "events": [{"seq", "room", "text", "event", "image"?, "thread"?}, …]}` — everything after `after`; `text` is the caption of an image, possibly empty; `thread` is the event ID of the thread root when the owner wrote the message inside a Matrix thread (see below), absent otherwise; waits until there is something or `wait` ran out |
-| `POST /media` | `{"id"}` — the `image.id` of an event | `200 {"mime", "data"}` (base64), **once**: the image is removed when served; signed `404` if unknown (served already, dropped, or maubot restarted) |
+| `POST /events` | `{"epoch"?, "after"?, "wait"?}` — the epoch the caller last saw, the last sequence number it processed, seconds to wait for a message (0 to 30) | `200 {"epoch", "events": [{"seq", "room", "text", "event", "image"?, "file"?, "thread"?}, …]}` — everything after `after`; `text` is the caption of an image or a file, possibly empty; `thread` is the event ID of the thread root when the owner wrote the message inside a Matrix thread (see below), absent otherwise; waits until there is something or `wait` ran out |
+| `POST /media` | `{"id"}` — the `image.id` or `file.id` of an event | `200 {"mime", "data"}` (base64), **once**: the image or file is removed when served; signed `404` if unknown (served already, dropped, or maubot restarted) |
 | `POST /send` | `{"room", "text", "thread"?, "markdown"?, "notice"?}` — text ≤ 30 KiB UTF-8, plain unless `markdown` is `true` (then also sent as HTML, see "Formatted messages"; a non-boolean is `400`); `notice: true` sends an `m.notice` instead of an `m.text` (a non-boolean is `400`); `thread`: the event ID of a message this account sent, then the text is a reply in that message's thread (`m.thread`), as maubot-sbx-approval does for its detail | `201 {"event", "thread"?, "markdown"?, "notice"?}` (`thread`, `markdown: true` and `notice: true` repeated when applied, so a caller can tell that this version knew the field); `202 {"event": null, "held": true, …}` while the owner has not joined a new room (the held text is formatted too when sent); `403` not a room of this plugin; `413`; `502` |
 | `POST /edit` | `{"room", "event", "text", "markdown"?}` — replaces an earlier message of this account (`m.replace`); `markdown` as in `/send` | `200 {"event", "markdown"?}` (`markdown: true` repeated when applied) |
 | `POST /redact` | `{"room", "event"}` — `event` is an event ID: a string starting with `$`, no whitespace, at most 201 characters (`400` otherwise) | `200 {"redacted": true}` — the event is redacted (its content removed, irreversibly); `403` for the control room and for a room this plugin did not make; `502` when the homeserver refuses (for example the bot lacks the power to redact that event) |
@@ -73,7 +80,7 @@ signed, stale or replayed request gets `401` without a signature, and `503` whil
 | `POST /poll` | `{"room", "question", "answers"}` — the control room or a room this plugin made; `question` non-blank, ≤ 4 KiB; `answers` 2 to 20 distinct labels, each 1 to 200 characters without control characters | `201 {"event", "answers"}` — a poll (see "Polls"); `answers` are the answer ids, `"1"` to `"<n>"` in the order given; `403` foreign room; `409` while the owner has not joined a new room (not held); `413`; `502` |
 | `POST /poll/end` | `{"room", "event", "text"}` — `event` the poll's event ID | `200 {"event"}` — the poll is closed with `text` as its closing line; `403` foreign room; `502` |
 
-**Threads in events.** An event carries `thread` when the decrypted content of the owner's text or image message has
+**Threads in events.** An event carries `thread` when the decrypted content of the owner's text, image or file message has
 `m.relates_to` with `rel_type` `m.thread` and a string `event_id`: that ID is the thread root. A thread reply also carries a
 fallback `m.in_reply_to` (Matrix spec, "Threading": `is_falling_back`), but only `rel_type == m.thread` counts; a plain reply
 (`m.in_reply_to` alone) is not in a thread and has no `thread` field. Edits (`m.replace`) are still dropped.
@@ -165,7 +172,7 @@ Not run against a real homeserver yet; the approval plugin's polls, built the sa
 **Events and restarts.** The caller confirms by sending the last sequence number it processed, so a lost answer only
 repeats messages. Every start of the plugin makes a new random `epoch`; a caller that sends another epoch gets all queued
 messages and must start counting again, so a maubot restart cannot leave it waiting for sequence numbers that never come.
-Messages and images not fetched before a restart are lost; the caller says so in the room. Messages over 16 KiB are not queued; the owner gets a notice.
+Messages, images and files not fetched before a restart are lost; the caller says so in the room. Messages over 16 KiB are not queued, nor is an image or a file whose caption is longer; the owner gets a notice.
 
 **Signature.** Headers `X-Sbx-Time` (Unix seconds), `X-Sbx-Nonce` (16 to 64 of `[A-Za-z0-9_-]`, fresh per request) and
 `X-Sbx-Mac`, the hex HMAC-SHA256 with the shared secret over these lines joined by `\n`:
@@ -210,7 +217,7 @@ uv run --no-project --managed-python --python 3.13 --with maubot==0.6.0 --with p
   --with unpaddedbase64 --with pycryptodome pytest tests
 ```
 
-`tests/test_core.py` needs only pytest; `tests/test_web.py` is skipped without maubot. The image tests need `unpaddedbase64` and
+`tests/test_core.py` needs only pytest; `tests/test_web.py` is skipped without maubot. The image and file tests need `unpaddedbase64` and
 `pycryptodome` (what `mautrix.crypto.attachments` imports); `tests/conftest.py` stands in for the package `mautrix.crypto` when
 python-olm is missing, since only the attachment submodule is used. On the real maubot both packages come with its encryption
 support, since the bot's account is end-to-end encrypted.
