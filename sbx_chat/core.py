@@ -43,9 +43,14 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # What the owner may send in one message; longer is cut off at the room, not queued.
 INBOUND_MAX = 16 * 1024
 QUEUE_MAX = 500
-# Images from the owner: what is accepted, and how many wait in memory for the caller to fetch them.
+# Images and files from the owner: the size cap of both, the types of an image (a file may be of any type), and how many wait
+# in memory for the caller to fetch them.
 IMAGE_MAX = 10 * 1024 * 1024
 IMAGE_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+# A file's name and claimed MIME type are the sender's text. Both are capped, so that they cannot push an answer over what the
+# caller reads (for /media, 10 MiB as base64 plus 4 KiB).
+SENT_NAME_MAX = 255
+SENT_MIME = re.compile(r"[!-~]{1,255}")
 MEDIA_COUNT = 5
 MEDIA_BYTES = 50 * 1024 * 1024
 MEDIA_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
@@ -534,10 +539,11 @@ class Inbox:
     items: deque = field(default_factory=lambda: deque(maxlen=QUEUE_MAX))
 
     def add(self, room: str, text: str, event: str, image: dict | None = None, thread: str | None = None,
-            poll: dict | None = None) -> int:
+            poll: dict | None = None, file: dict | None = None) -> int:
         """image: {"id", "mime", "size"} of an attachment held in a MediaStore; the text is then its caption.
         thread: the event ID of the root of the Matrix thread the message was sent in (see thread_of), None outside a thread.
-        poll: {"event", "answers"} of a poll response (see response_answers); the text is then empty."""
+        poll: {"event", "answers"} of a poll response (see response_answers); the text is then empty.
+        file: {"id", "name", "mime", "size"} of an m.file held in a MediaStore; the text is then its caption."""
         self.seq += 1
         item = {"seq": self.seq, "room": room, "text": text, "event": event}
         if image:
@@ -546,6 +552,8 @@ class Inbox:
             item["thread"] = thread
         if poll:
             item["poll"] = poll
+        if file:
+            item["file"] = file
         self.items.append(item)
         return self.seq
 
@@ -559,8 +567,8 @@ class Inbox:
 
 
 class MediaStore:
-    """Decrypted images in memory until the caller fetches them: at most MEDIA_COUNT and MEDIA_BYTES, the oldest dropped
-    first. An image is served once and then gone. A restart of maubot loses them; the caller says so in the room."""
+    """Decrypted images and files in memory until the caller fetches them: at most MEDIA_COUNT and MEDIA_BYTES, the oldest dropped
+    first. Each is served once and then gone. A restart of maubot loses them; the caller says so in the room."""
 
     def __init__(self) -> None:
         self._items: OrderedDict[str, tuple[str, bytes]] = OrderedDict()
@@ -585,11 +593,24 @@ class MediaStore:
         return len(self._items)
 
 
+def file_name_of(content: dict) -> str:
+    """The name an m.file was sent with, cut to SENT_NAME_MAX characters: `filename`, else `body` (see caption_of), else ""."""
+    for name in (content.get("filename"), content.get("body")):
+        if isinstance(name, str) and name.strip():
+            return name[:SENT_NAME_MAX]
+    return ""
+
+
+def file_mime_of(mime) -> str:
+    """The MIME type a client claimed for an m.file, or application/octet-stream when there is none or it is unusable."""
+    return mime if isinstance(mime, str) and SENT_MIME.fullmatch(mime) else "application/octet-stream"
+
+
 def caption_of(content: dict) -> str:
     """Matrix caption convention: with a filename that differs from body, body is the caption; otherwise `body` is only
-    the file name and there is no caption."""
+    the file name and there is no caption. Space around either is no difference: a file name must never pass as text."""
     body, name = content.get("body"), content.get("filename")
-    if isinstance(body, str) and isinstance(name, str) and name and name != body:
+    if isinstance(body, str) and isinstance(name, str) and name and name.strip() != body.strip():
         return body.strip()
     return ""
 
