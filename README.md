@@ -49,7 +49,7 @@ mautrix 0.21.1 with a fake Matrix client, routed as maubot routes them). Not yet
   size}` instead of `image`. The plugin does not judge the type: `mime` is what the sender's client claimed
   (`application/octet-stream` if it claimed none, or something that is not 1 to 255 printable ASCII characters without
   spaces), and the caller must check the bytes. `name` is `filename`, else `body`, cut to 255 characters. The text of the
-  event is the caption alone, by the same convention as for an image, so a file name is never passed on as a message.
+  event is the caption alone, by the same convention as for an image, so a file name is not passed on as a message (a `body` that spells the name another way than `filename` is taken for a caption).
 - **No session state in the plugin.** The inbound queue and the store of images and files are in memory (500 messages, 5
   attachments).
 - **Nothing site-specific in this repository.** Secret, room and owner live in maubot's instance config.
@@ -172,7 +172,7 @@ Not run against a real homeserver yet; the approval plugin's polls, built the sa
 **Events and restarts.** The caller confirms by sending the last sequence number it processed, so a lost answer only
 repeats messages. Every start of the plugin makes a new random `epoch`; a caller that sends another epoch gets all queued
 messages and must start counting again, so a maubot restart cannot leave it waiting for sequence numbers that never come.
-Messages, images and files not fetched before a restart are lost; the caller says so in the room. Messages over 16 KiB are not queued; the owner gets a notice.
+Messages, images and files not fetched before a restart are lost; the caller says so in the room. Messages over 16 KiB are not queued, nor is an image or a file whose caption is longer; the owner gets a notice.
 
 **Signature.** Headers `X-Sbx-Time` (Unix seconds), `X-Sbx-Nonce` (16 to 64 of `[A-Za-z0-9_-]`, fresh per request) and
 `X-Sbx-Mac`, the hex HMAC-SHA256 with the shared secret over these lines joined by `\n`:
@@ -217,7 +217,7 @@ uv run --no-project --managed-python --python 3.13 --with maubot==0.6.0 --with p
   --with unpaddedbase64 --with pycryptodome pytest tests
 ```
 
-`tests/test_core.py` needs only pytest; `tests/test_web.py` is skipped without maubot. The image tests need `unpaddedbase64` and
+`tests/test_core.py` needs only pytest; `tests/test_web.py` is skipped without maubot. The image and file tests need `unpaddedbase64` and
 `pycryptodome` (what `mautrix.crypto.attachments` imports); `tests/conftest.py` stands in for the package `mautrix.crypto` when
 python-olm is missing, since only the attachment submodule is used. On the real maubot both packages come with its encryption
 support, since the bot's account is end-to-end encrypted.

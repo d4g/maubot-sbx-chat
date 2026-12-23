@@ -782,6 +782,10 @@ class SbxChat(Plugin):
         if room == self.config["room_id"]:
             await self._note(room, f"{label}s go into a session room.")
             return
+        # The caption becomes the event's text, so the cap of a typed message holds for it too.
+        if len(core.caption_of(content).encode()) > core.INBOUND_MAX:
+            await self._note(room, f"{label} ignored: its caption is longer than {core.INBOUND_MAX // 1024} KiB.")
+            return
         file, info = content.get("file"), content.get("info")
         info = info if isinstance(info, dict) else {}
         mime, size = info.get("mimetype"), info.get("size")

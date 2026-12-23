@@ -631,6 +631,16 @@ async def test_a_file_name_is_never_passed_on_as_text(setup):
     assert [e["file"]["name"] for e in items] == ["report.pdf"] * 4
 
 
+async def test_a_caption_over_the_message_limit_is_refused_with_a_notice(setup):
+    plugin, client = setup
+    long = "x" * (core.INBOUND_MAX + 1)
+    await plugin.on_message(attached_file(plugin, caption=long))
+    await plugin.on_message(image(plugin, caption=long))
+    assert await events(client) == [] and len(plugin.media) == 0
+    texts = [c[2]["body"] for c in plugin.client.sent]
+    assert len(texts) == 2 and all("caption is longer than 16 KiB" in t for t in texts)
+
+
 async def test_a_file_of_any_claimed_type_is_passed_on(setup):
     """The caller checks the bytes. A missing or unusable type is octet-stream; an overlong one would push the answer of
     /media over what the caller reads (UPLOAD_MAX as base64 plus 4 KiB)."""

@@ -608,9 +608,10 @@ def file_mime_of(mime) -> str:
 
 def caption_of(content: dict) -> str:
     """Matrix caption convention: with a filename that differs from body, body is the caption; otherwise `body` is only
-    the file name and there is no caption. Space around either is no difference: a file name must never pass as text."""
+    the file name and there is no caption. Space around either is no difference, and a blank filename is none: a file
+    name must not pass as text. A body that spells the name another way than filename does is still taken for a caption."""
     body, name = content.get("body"), content.get("filename")
-    if isinstance(body, str) and isinstance(name, str) and name and name.strip() != body.strip():
+    if isinstance(body, str) and isinstance(name, str) and name.strip() and name.strip() != body.strip():
         return body.strip()
     return ""
 
