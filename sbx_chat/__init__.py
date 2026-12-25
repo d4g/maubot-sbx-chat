@@ -237,8 +237,8 @@ class SbxChat(Plugin):
         repository (as application/octet-stream, without a file name), and the key travels in the m.image event, which is
         encrypted like every message of the room. `thread` makes it a reply in that thread, as for /send. Never in the
         control room (the owner's images are not taken there either). While the owner has not joined a new room the image
-        is refused with 409, not held: a held text costs a few bytes, a held image megabytes, and the caller can send it
-        again."""
+        is refused with a signed 409, not held: a held text costs a few bytes, a held image megabytes, and the caller can
+        send it again."""
         try:
             nonce, data = await self._read(request, core.SEND_IMAGE_BODY_MAX)
             picture = core.parse_image(data)
@@ -249,7 +249,9 @@ class SbxChat(Plugin):
             await self._need_room(room)
             waiting = self.awaiting.get(room)
             if waiting is not None and time.monotonic() - waiting[0] <= HOLD_MAX:
-                raise core.Refused(409, "the owner has not joined the room yet")
+                # Signed, unlike the other refusals: the caller may tell its agent that nothing was posted and that the owner
+                # must join first. Unsigned, it had to count as a failure whose outcome nobody knows.
+                return self._reply(nonce, 409, {"error": "the owner has not joined the room yet"})
             cipher, file = encrypt_attachment(picture["data"])
             url = await self.client.upload_media(cipher, mime_type="application/octet-stream")
             content = core.image_content(picture, dict(file.serialize(), url=str(url)))
