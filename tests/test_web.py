@@ -1309,7 +1309,8 @@ async def test_image_into_a_room_the_owner_has_not_joined_is_refused_not_held(up
     plugin.client.creators[room] = BOT
     assert (await call(client, "/room", {"name": "rp/x"}))[0] == 201
     status, body, signed = await call(client, "/image", {"room": room, "data": b64png(OUT_PNG)})
-    assert (status, signed) == (409, False) and plugin.client.uploads == []
+    assert (status, signed) == (409, True) and plugin.client.uploads == []
+    assert body == {"error": "the owner has not joined the room yet"}
     await plugin.on_member(member(room, OWNER, Membership.JOIN))
     assert (await call(client, "/image", {"room": room, "data": b64png(OUT_PNG)}))[0] == 201
 

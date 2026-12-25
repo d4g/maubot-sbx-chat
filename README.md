@@ -143,7 +143,7 @@ thus holds bytes it cannot read; like every upload they stay there until its adm
 and `/roomicon`, whose pictures Matrix can only store unencrypted. `info` carries the type, the size and, read from the
 image header, width and height, so a client can lay the picture out before it has loaded it. With a `caption`, `body` is the
 caption and `filename` the name (the same convention the plugin reads on the owner's images). An image is never held for the
-owner's join, unlike a text: the answer is `409` and the caller sends it again. Tested off-line with a fake client (the
+owner's join, unlike a text: the answer is a `409`, signed since 0.15.0, and the caller sends it again. Tested off-line with a fake client (the
 uploaded bytes decrypt to the picture); how Element shows it is **not verified** against a real server. A plugin older than
 0.10.0 lacks the route, so maubot answers `404` itself, unsigned.
 
