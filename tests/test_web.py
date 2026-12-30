@@ -1293,10 +1293,17 @@ async def test_image_with_caption_name_and_thread(uploads):
     assert content["m.relates_to"] == core.thread_relation("$root")
 
 
+async def test_an_image_goes_into_the_control_room_encrypted_too(uploads):
+    plugin, client = uploads
+    assert (await call(client, "/image", {"room": CONTROL, "data": b64png(OUT_PNG)}))[0] == 201
+    [(cipher, mime, _)] = plugin.client.uploads
+    assert mime == "application/octet-stream" and OUT_PNG[:16] not in cipher
+    assert plugin.client.sent[-1][0] == CONTROL and decrypted(plugin, plugin.client.sent[-1][2]) == OUT_PNG
+
+
 async def test_image_is_refused_where_it_does_not_belong(uploads):
     plugin, client = uploads
-    for room, status in ((CONTROL, 403), (FOREIGN, 403)):
-        assert (await call(client, "/image", {"room": room, "data": b64png(OUT_PNG)}))[0] == status
+    assert (await call(client, "/image", {"room": FOREIGN, "data": b64png(OUT_PNG)}))[0] == 403
     for bad in ({"room": SESSION, "data": b64png(b"GIF89a" + bytes(40))}, {"room": SESSION, "data": ""},
                 {"room": SESSION, "data": b64png(OUT_PNG), "thread": "root"}, {"room": SESSION, "data": b64png(OUT_PNG), "name": "../x"}):
         assert (await call(client, "/image", bad))[0] == 400
