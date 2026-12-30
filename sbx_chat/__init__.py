@@ -232,11 +232,10 @@ class SbxChat(Plugin):
 
     @web.post("/image")
     async def image(self, request: Request) -> Response:
-        """An image into a session room, as an end-to-end encrypted attachment: the bytes are encrypted here the way a
+        """An image into the control room or a session room, as an end-to-end encrypted attachment: the bytes are encrypted here the way a
         client does it (AES-CTR, mautrix `encrypt_attachment`), only the ciphertext is uploaded to the homeserver's media
         repository (as application/octet-stream, without a file name), and the key travels in the m.image event, which is
-        encrypted like every message of the room. `thread` makes it a reply in that thread, as for /send. Never in the
-        control room (the owner's images are not taken there either). While the owner has not joined a new room the image
+        encrypted like every message of the room. `thread` makes it a reply in that thread, as for /send. While the owner has not joined a new room the image
         is refused with a signed 409, not held: a held text costs a few bytes, a held image megabytes, and the caller can
         send it again."""
         try:
@@ -244,8 +243,6 @@ class SbxChat(Plugin):
             picture = core.parse_image(data)
             thread = core.parse_thread(data)
             room = picture["room"]
-            if room == self.config["room_id"]:
-                raise core.Refused(403, "images go into a session room")
             await self._need_room(room)
             waiting = self.awaiting.get(room)
             if waiting is not None and time.monotonic() - waiting[0] <= HOLD_MAX:
